@@ -1,197 +1,267 @@
+*This project has been created as part of the 42 curriculum by alehamad.*
+
 # ft_malloc
 
-ft_malloc est une réimplémentation de `malloc`, `free`, `realloc` et `calloc` en C, sous forme de bibliothèque dynamique.
-Objectif: gérer soi-même la mémoire du programme en ne passant que par `mmap` et `munmap`, en limitant au maximum les appels système.
+A dynamic memory allocator that replaces `malloc`, `free`, `realloc` and `calloc`, written from scratch in C on top of `mmap` and `munmap`.
 
-## Arborescence
+![language](https://img.shields.io/badge/language-C-000000?style=flat-square)
+![school](https://img.shields.io/badge/school-42-000000?style=flat-square)
+![library](https://img.shields.io/badge/library-shared%20.so-000000?style=flat-square)
 
-Une fonction publique par fichier, et les outils internes sont rangés par thème.
-`myMalloc.h` est le point d'entrée unique: structures, macros et prototypes.
+## Overview
 
+**ft_malloc** is a shared library (`libft_malloc.so`) that provides its own `malloc`, `free`, `realloc` and `calloc`. Loaded with `LD_PRELOAD`, it replaces the libc allocator of any existing program, from `ls` to `bash`.
 
-	├── Makefile
-	├── myMalloc.h
-	├── global.c
-	├── myMalloc.c
-	├── myFree.c
-	├── myRealloc.c
-	├── myCalloc.c
-	├── myShowAlloc.c
-	├── zone.c
-	├── block.c
-	├── utils.c
-	└── libft/
+The goal of the project is to understand what happens behind a call to `malloc`:
 
-## Fonctionnement
+- how memory is requested from the kernel with **`mmap`** and given back with **`munmap`**
+- how big **zones** are cut into **blocks** to limit the number of system calls
+- how a block header stores the information `free` needs, and why pointers must be **aligned**
+- how freed blocks are **merged** to fight fragmentation
+- how an allocator stays correct when several **threads** use it at once
+- how a **shared library** can replace symbols of the libc
 
-### Les zones
-La mémoire est demandée au système par grosses zones avec `mmap`, puis découpée en blocs.
-Il y a trois types de zones, selon la taille demandée:
+## Features
 
-| Type  | Taille d'un bloc   | Taille de la zone                 |
-|-------|--------------------|-----------------------------------|
-| TINY  | 1 à 128 octets     | 4 pages (16 Ko), au moins 100 blocs   |
-| SMALL | 129 à 1024 octets  | 26 pages (104 Ko), au moins 100 blocs |
-| LARGE | plus de 1024 octets | une zone par allocation          |
+| Feature | Details |
+|---|---|
+| `malloc` | First fit in zones of the right type, the block is split if it is too big |
+| `free` | Marks the block as free and merges it with its free neighbours; empty zones are given back to the system |
+| `realloc` | Keeps the block in place when the new size still fits and stays the same type, otherwise allocates, copies and frees |
+| `calloc` | `malloc` then fills with zeros, with an overflow check on `nmemb * size` |
+| `show_alloc_mem` | Prints every zone and every used block, by increasing address |
+| Alignment | Every returned pointer is aligned on 16 bytes |
+| Thread safety | Every public function is protected by a global mutex |
+| Robustness | Invalid pointers and double frees are ignored instead of crashing; `malloc(0)` returns a small valid block |
+| System calls | Only `mmap`, `munmap`, `sysconf`, `write` and `pthread_mutex_*` are used |
+
+### Zones
+
+| Type | Block size | Zone size |
+|---|---|---|
+| TINY | 1 to 128 bytes | 4 pages (16 KiB), room for at least 100 blocks |
+| SMALL | 129 to 1024 bytes | 26 pages (104 KiB), room for at least 100 blocks |
+| LARGE | more than 1024 bytes | one `mmap` per allocation |
 
-Les zones d'un même type sont dans une liste doublement chaînée, triée par adresse.
+## Build
 
-### Les blocs
-Chaque zone commence par un en-tête `t_zone` (32 octets), suivi de blocs collés les uns aux autres.
-Chaque bloc commence par un en-tête `t_block` (32 octets), suivi des données de l'utilisateur.
-Tous les pointeurs renvoyés sont alignés sur 16 octets.
+### Requirements
 
-	[ t_zone | t_block | données | t_block | données | ... ]
+- Linux or macOS
+- `cc` / `gcc` / `clang`
+- `make`
 
-### malloc
-Cherche le premier bloc libre assez grand (first fit) dans les zones du bon type.
-Si le bloc est trop grand, il est coupé en deux et le reste devient un nouveau bloc libre.
-Si aucun bloc ne convient, une nouvelle zone est créée.
+### Compile
 
-### free
-Marque le bloc comme libre, puis le fusionne avec ses voisins s'ils sont libres aussi.
-Une zone LARGE est rendue au système tout de suite.
-Une zone TINY ou SMALL vide est rendue au système, sauf si c'est la dernière de son type (elle est gardée pour les prochains malloc).
-Les pointeurs invalides et les doubles free sont ignorés sans planter.
+```bash
+git clone <repository-url> ft_malloc
+cd ft_malloc
+make
+```
 
-### realloc
-Si la nouvelle taille tient dans le bloc actuel et reste du même type, le bloc est gardé sur place.
-Sinon, un nouveau bloc est alloué, le contenu est copié, et l'ancien est libéré.
+This produces `libft_malloc_$HOSTTYPE.so` and a symbolic link `libft_malloc.so` pointing to it. When `HOSTTYPE` is empty, it is built from `uname -m` and `uname -s` (for example `libft_malloc_x86_64_Linux.so`). Some shells already define it, which gives names like `libft_malloc_x86_64.so`.
 
-### calloc
-Fait un malloc puis met toute la mémoire à zéro, avec une vérification de dépassement sur `nmemb * size`.
+My [libft](https://github.com/Skulay/libft) is included in the `libft/` folder and built automatically.
 
-### show_alloc_mem
-Affiche toutes les zones par adresse croissante, avec chaque bloc utilisé et sa taille.
-Exemple de sortie (format du sujet):
+### Make rules
 
-	TINY : 0xA0000
-	0xA0020 - 0xA004A : 42 bytes
-	0xA006A - 0xA00BE : 84 bytes
-	SMALL : 0xAD000
-	0xAD020 - 0xADEAD : 3725 bytes
-	LARGE : 0xB0000
-	0xB0020 - 0xBBEEF : 48847 bytes
-	Total : 52698 bytes
+| Rule | Action |
+|---|---|
+| `make` / `make all` | Build `libft.a`, the library and the `libft_malloc.so` link |
+| `make clean` | Remove the `obj/` folder and libft objects |
+| `make fclean` | Also remove the library, the link and `libft.a` |
+| `make re` | `fclean` then `all` |
 
-### Threads
-Toutes les fonctions publiques sont protégées par un mutex global.
-Elles appellent des versions `_internal` qui ne reprennent jamais le mutex, pour éviter de se bloquer soi-même.
+## Usage
 
-## Compilation
+Link a program with the library:
+
+```bash
+cc main.c -L. -lft_malloc -o prog
+LD_LIBRARY_PATH=. ./prog
+```
 
-Construire la bibliothèque:
+Replace the allocator of any existing program:
 
-	make
+```bash
+LD_PRELOAD=./libft_malloc.so ls -la
+```
 
-Cela crée `libft_malloc_$HOSTTYPE.so` et le lien symbolique `libft_malloc.so`.
+To print the state of the memory from a program, declare and call:
 
-Nettoyer les objets:
+```c
+void    show_alloc_mem(void);
+```
 
-	make clean
+## How it works
 
-Nettoyer objets + bibliothèque:
-
-	make fclean
-
-Rebuild complet:
-
-	make re
-
-## Utilisation
-
-Lier un programme directement à la bibliothèque:
-
-	cc main.c -L. -lft_malloc -o prog
-	LD_LIBRARY_PATH=. ./prog
-
-Remplacer le malloc de n'importe quel programme existant:
-
-	LD_PRELOAD=./libft_malloc.so ls -la
-
-Pour voir l'état de la mémoire depuis un programme, déclarer puis appeler:
-
-	void	show_alloc_mem(void);
-
-## Tests
-
-Compiler un programme de test avec la bibliothèque (et la libft si besoin):
-
-	cc main.c -I libft libft/libft.a -L. -lft_malloc -pthread -o tester
-	LD_LIBRARY_PATH=. ./tester
-
-Points à vérifier: allocations simples, alignement, réutilisation après free, realloc, calloc, pointeurs invalides, tailles trop grandes, show_alloc_mem, stress et threads.
-
-Voir les appels système faits par l'allocateur:
-
-	LD_LIBRARY_PATH=. strace -e trace=mmap,munmap ./tester
-
-## Commandes pour l'évaluation
-
-### Makefile
-Compiler, puis vérifier le nom de la bibliothèque et le lien symbolique:
-
-	make
-	ls -l libft_malloc*
-
-Relancer make ne doit rien recompiler (pas de relink):
-
-	make
-
-Le nom doit suivre la variable HOSTTYPE:
-
-	export HOSTTYPE=Testing
-	make re
-	ls -l libft_malloc*
-	unset HOSTTYPE
-	make re
-
-### Symboles
-Fonctions exportées par la bibliothèque (malloc, free, realloc, calloc, show_alloc_mem doivent apparaître):
-
-	nm -D libft_malloc.so | grep " T "
-
-Fonctions externes utilisées (seulement mmap, munmap, sysconf, write et pthread_mutex_*):
-
-	nm -u libft_malloc.so
-
-Variables globales (une pour les zones, une pour le mutex):
-
-	nm libft_malloc.so | grep -i " [bd] "
-
-### Remplacer le malloc d'un programme
-Lancer n'importe quel programme avec ce malloc:
-
-	LD_LIBRARY_PATH=. LD_PRELOAD=./libft_malloc.so ls -la
-	LD_LIBRARY_PATH=. LD_PRELOAD=./libft_malloc.so ls -laR /usr/include > /dev/null
-	LD_LIBRARY_PATH=. LD_PRELOAD=./libft_malloc.so bash -c 'echo bonjour'
-
-Ou pour toute une session de terminal (à quitter avec exit):
-
-	LD_LIBRARY_PATH=. LD_PRELOAD=./libft_malloc.so bash
-
-### Pages mémoire
-Comparer le nombre de pages réclamées entre plusieurs programmes de test (ligne "Minor (reclaiming a frame) page faults"):
-
-	/usr/bin/time -v ./tester
-
-Avec la bibliothèque préchargée:
-
-	LD_LIBRARY_PATH=. LD_PRELOAD=./libft_malloc.so /usr/bin/time -v ./tester
-
-### Appels système
-Compter les mmap et munmap faits par l'allocateur:
-
-	LD_LIBRARY_PATH=. strace -e trace=mmap,munmap ./tester
-	LD_LIBRARY_PATH=. strace -c -e trace=mmap,munmap ./tester
-
-### Nettoyage
-
-	make fclean
-
-## Notes
-
-- Seuls `mmap`, `munmap`, `sysconf` (ou `getpagesize` sous macOS) et les fonctions de la libft sont utilisés.
-- `malloc(0)` renvoie un petit bloc valide, qui peut être passé à free.
-- Valgrind ne peut pas tester cet allocateur: il remplace lui-même malloc au lancement du programme, donc c'est le sien qui tourne.
-- AddressSanitizer est incompatible pour la même raison.
+```
+ malloc(size)
+     │
+     ▼
+ get_type(size) ──► TINY / SMALL / LARGE
+     │
+     ▼
+ find_free_block in the zones of that type (first fit)
+     │
+     ├── found ──► split_block if it is too big ──► return BLOCK_DATA(block)
+     │
+     └── none  ──► create_zone (mmap) ──► insert_zone (sorted by address) ──► split
+```
+
+### 1. Memory layout — `myMalloc.h`
+
+Each zone starts with a `t_zone` header (32 bytes), followed by blocks placed one after the other. Each block starts with a `t_block` header (32 bytes), followed by the user's data:
+
+```
+[ t_zone | t_block | data | t_block | data | ... ]
+```
+
+```c
+typedef struct s_block
+{
+    struct s_block  *prev;
+    size_t          size;       // size of the data part
+    size_t          user_size;  // size asked by the user, for show_alloc_mem
+    int             is_free;
+}   t_block;
+
+typedef struct s_zone
+{
+    struct s_zone   *next;
+    struct s_zone   *prev;
+    size_t          size;       // multiple of the page size
+    size_t          type;       // TINY, SMALL or LARGE
+}   t_zone;
+```
+
+There is no `next` pointer in a block: the next block is found by jumping over the data, `NEXT_BLOCK(b) = BLOCK_DATA(b) + b->size`. Both headers are multiples of 16 bytes, checked at compile time with `_Static_assert`, so the data always stays aligned.
+
+### 2. Zones — `zone.c`, `utils.c`
+
+The size of a TINY or SMALL zone is computed so that it holds at least 100 blocks of the maximum size, then rounded up to the page size given by `sysconf`. Zones of the same type are kept in a doubly linked list sorted by address, inside one global `t_heap`.
+
+### 3. Blocks — `block.c`
+
+| Function | Role |
+|---|---|
+| `find_free_block` | First free block big enough, in every zone of the list |
+| `split_block` | Cuts a block in two when the rest can hold at least a header and 16 bytes |
+| `find_block` | Checks that a pointer really belongs to one of our blocks, used by `free` and `realloc` |
+| `merge_with_next` | Joins two free neighbouring blocks |
+
+### 4. free — `myFree.c`
+
+The block is marked free and merged with its free neighbours. A LARGE zone is given back with `munmap` right away. An empty TINY or SMALL zone is given back too, unless it is the last one of its type, which is kept for the next allocations.
+
+### 5. Threads — `global.c`
+
+The public functions (`malloc`, `free`, …) only lock the global mutex and call an `_internal` version. The `_internal` functions never lock it, so `realloc` can call `malloc_internal` and `free_internal` without locking itself out.
+
+## Project structure
+
+```
+.
+├── myMalloc.h               # structures, macros, prototypes
+├── global.c                 # global heap and mutex, public thread-safe wrappers
+├── myMalloc.c               # malloc
+├── myFree.c                 # free
+├── myRealloc.c              # realloc
+├── myCalloc.c               # calloc
+├── myShowAlloc.c            # show_alloc_mem
+├── zone.c                   # zone creation, insertion, removal
+├── block.c                  # block search, split, merge
+├── utils.c                  # page size, zone size, type of an allocation
+├── libft/                   # my C library
+└── Makefile
+```
+
+## Examples
+
+```c
+#include <stdlib.h>
+#include <string.h>
+
+void    show_alloc_mem(void);
+
+int main(void)
+{
+    char    *a = malloc(42);
+    char    *b = malloc(84);
+    char    *c = malloc(3725);
+    char    *d = malloc(48847);
+
+    free(malloc(10));
+    b = realloc(b, 100);
+    show_alloc_mem();
+    free(a);
+    free(b);
+    free(c);
+    free(d);
+    return (0);
+}
+```
+
+```console
+$ cc main.c -L. -lft_malloc -o prog && LD_LIBRARY_PATH=. ./prog
+LARGE : 0x7074AF05A000
+0x7074AF05A040 - 0x7074AF065F0F : 48847 bytes
+LARGE : 0x7074AF06B000
+0x7074AF06B040 - 0x7074AF06BECD : 3725 bytes
+TINY : 0x7074AF06C000
+0x7074AF06C040 - 0x7074AF06C06A : 42 bytes
+0x7074AF06C110 - 0x7074AF06C174 : 100 bytes
+Total : 52714 bytes
+```
+
+The data of the first block starts `0x40` bytes after the zone: 32 bytes of `t_zone`, then 32 bytes of `t_block`.
+
+## Testing
+
+- simple allocations, alignment, reuse after `free`, `realloc` growing and shrinking, `calloc`
+- invalid pointers, double frees, huge sizes, `malloc(0)`
+- stress tests with many allocations, and several threads at once
+- real programs with `LD_PRELOAD`: `ls -laR /usr/include`, `bash`
+
+Valgrind and AddressSanitizer cannot be used: they replace `malloc` themselves when the program starts, so their allocator runs instead of this one.
+
+### Evaluation commands
+
+```bash
+# library name and link, no relink on a second make
+make && ls -l libft_malloc* && make
+
+# name follows HOSTTYPE
+export HOSTTYPE=Testing && make re && ls -l libft_malloc*
+unset HOSTTYPE && make re
+
+# exported functions (malloc, free, realloc, calloc, show_alloc_mem)
+nm -D libft_malloc.so | grep " T "
+
+# external functions used (mmap, munmap, sysconf, write, pthread_mutex_*)
+nm -u libft_malloc.so
+
+# global variables (heap and mutex)
+nm libft_malloc.so | grep -i " [bd] "
+
+# replace the allocator of real programs
+LD_LIBRARY_PATH=. LD_PRELOAD=./libft_malloc.so ls -la
+LD_LIBRARY_PATH=. LD_PRELOAD=./libft_malloc.so bash -c 'echo hello'
+
+# memory pages used ("Minor (reclaiming a frame) page faults")
+LD_LIBRARY_PATH=. LD_PRELOAD=./libft_malloc.so /usr/bin/time -v ./prog
+
+# system calls made by the allocator
+LD_LIBRARY_PATH=. strace -c -e trace=mmap,munmap ./prog
+```
+
+## Resources
+
+- `man 2 mmap`, `man 2 munmap`, `man 3 sysconf`, `man 3 pthread_mutex_lock`
+- [glibc malloc internals](https://sourceware.org/glibc/wiki/MallocInternals)
+
+## Author
+
+| Login | Work |
+|---|---|
+| **alehamad** | Everything |
